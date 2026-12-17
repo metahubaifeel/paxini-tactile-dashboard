@@ -1,279 +1,215 @@
-# PaXini 触觉板 · 实时看板 / PaXini tactile live dashboard
+# PaXini tactile live dashboard
 
-> **English TL;DR** — A 91 Hz live dashboard for the PaXini GEN3 fingertip tactile board
-> (`28e9:018a`, AA56 auto-push stream): 2 modules × 85 taxels, **3-axis force per taxel**
-> (8-bit, 0.1 N/LSB) → integrated **six-axis wrench** (F in N, M in N·mm), **contact blobs**
-> (area / centroid / tracking), **slip ratio** vs μ, **center of pressure** sway,
-> sensor health, record/replay (`.npz`), CSV export and a JSON API (`/api/latest`).
-> Zero third-party frontend deps (plain HTML + Canvas 2D), Python stdlib + numpy + pyserial.
->
-> ```bash
-> python3 serve.py --demo       # no hardware needed -> http://localhost:8791
-> python3 serve.py              # live board on /dev/ttyACM1 @ 921600
-> python3 probe.py              # protocol probe: frames, fps, layout, fz stats
-> ```
->
-> Full docs are in Chinese below (`docs/英文讲稿.md` has the English pitch material).
-> MIT licensed. The vendor reference driver is **not** copied or imported here — the
-> AA56 protocol is re-implemented from scratch in `paxini_link.py`; it assumes 4
-> fingers of 127/52/52/52 points (873-byte frames), while this board streams
-> **2 modules × 85 points (522-byte frames)**, so `detect_layout()` infers the layout
-> from the payload length.
+**English** · [中文](README.zh-CN.md)
 
-## 这是什么
+A 91 Hz live browser dashboard for the **PaXini GEN3 fingertip tactile board**
+(USB `28e9:018a`, AA56 auto-push stream). Two modules × 85 taxels, **three force axes per
+taxel** at 8-bit / 0.1 N per LSB → integrated **six-axis wrench** (F in N, M in N·mm),
+**contact blobs** with area / centroid / tracking, **slip ratio** against μ,
+**center of pressure** sway, sensor health, record / replay (`.npz`), CSV export and a
+JSON API. Python stdlib + numpy + pyserial; the frontend is plain HTML + Canvas 2D with
+zero third-party dependencies.
 
-把 `/dev/ttyACM1` 上的 PaXini GEN3 触觉板（USB `28e9:018a Paxini__Adapter`，序列号
-`9C026A77841A`）在浏览器里实时画出来：**指尖罩形状的仿真热力图** + 时间曲线 + 指标/链路诊断 + 录制。
+![live dashboard](docs/screenshots/01-live-dashboard.png)
 
-协议参考（只读）：厂家 Midas hand 仓库里的 `tactile/paxini.py`；协议在本目录 `paxini_link.py`
-里按实测重写，那个仓库没有改动、也没有被 import。127/52 点的实测点云可通过环境变量
-`PAXINI_REFERENCE_ASSETS=/path/to/assets` 启用，不设则回退到网格。
+<p align="center"><i>Live capture (idle, 91 FPS): fingertip-dome heat map · time series · six-axis F/T · contacts / slip / COP · link & health</i></p>
 
-## 想一次学明白所有概念
-
-- **`docs/概念地图.md`** —— 物理→字节→牛顿→六维力→算法→渲染→工程，每个概念的定义、
-  公式、项目里的位置、上下游关系和易错点；含一张总图、数字速查表、关系总表、
-  4 级学习路径和 15 题自测（带答案）。
-- **`docs/讲稿.md`** —— 30 秒 / 3 分钟演示 / 10 分钟技术版怎么讲给别人。
-- **`docs/视频脚本.md`** —— 拍视频用：15 s / 60 s 分镜、能拍的画面清单、三个容易被戳穿的错误说法。
-
-## 一条命令启动
-
-```bash
-./run.sh                    # 或 python3 serve.py
-# -> http://localhost:8791   （端口被占用会自动 +1，控制台会打印实际地址）
-```
-
-```bash
-./run.sh --no-open                # 只打印地址，不自动开浏览器
-./run.sh --port 8899              # 指定 HTTP 端口
-./run.sh --demo                   # 无硬件，合成按压数据看效果
-python3 serve.py --port-name /dev/ttyACM1
-python3 probe.py                  # 探针：帧数 / 帧率 / 每指点数 / fz 极值
-```
-
-## 传感器长什么样，界面就画成什么样
-
-实际硬件是一枚**指尖形状的黑色硅胶指套**（照片：圆顶指套 + 两根线接到 PaXini 板），
-不是平面阵列。所以界面按它的真实几何来画：
-
-- 点阵坐标来自厂家点云：每个点有 `X, Y, Z`，`Z` 是**穹顶高度**（15 mm 指套：z 1.9 → 6.7 mm）。
-- 每个模块渲染成：**硅胶指套外形**（圆顶 + 略收的底部、左上柔光、接触阴影）→ 上面叠
-  **按真实 14.9 × 20.9 mm 尺寸**的受力场（高斯加权插值，平滑连续）→ 再按穹顶法线做
-  **朗伯光照 + 高光**，所以受力区域像是"打在指套表面上的光"，不是色块。
-- 受力区域轮廓由测点云**凸包**决定并向外柔和淡出，边缘留一圈硅胶边，跟实物一致。
-- 叠加层：测点小点（可关）、峰值点十字环、接触质心白色十字、右上角物理尺寸标注。
-
-### 85 点是怎么来的（重要说明）
-
-这块板子推的是 **2 模块 × 85 点**，而参考仓库只有 15 mm / 52 点和 26 mm / 127 点的实测点云。
-所以 `layouts/paxini_fingertip_15mm_85pts_synth.csv` 是按**实物指套同形状**合成的：
-
-- 取厂家 15 mm 指套的 52 个**实测**点位（外廓 14.9 × 20.9 mm，穹顶 1.9→6.7 mm）；
-- 在同一个外廓内用**最远点采样**补 33 个点（间距中位数 1.56 mm），其 `Z` 由实测曲面高斯插值得到。
-
-生成脚本：`tools/make_85pt_layout.py`（可复现，可重跑）。
-**拿到厂家的 85 点真实点位表后**，把 CSV 放到 `layouts/` 并改 `paxini_link._COORD_CSV`
-一行即可，界面/渲染/后端都不用动。界面上标了 `15mm·85pt·仿` 表示这颗是仿真点位。
-
-
-## 名词对照（界面上的字什么意思）
-
-| 界面上的字 | 含义 |
+| Demo press (synthetic data) | Fx shear field + pinned taxel (synthetic data) |
 |---|---|
-| **F 力 (N)** | `Fx, Fy, Fz`：把 85 个测点的三轴力矢量逐个相加 `F = Σ f_i`，单位牛 |
-| **M 力矩 (N·mm)** | `Mx, My, Mz`：把每个测点的力乘以它的力臂再相加 `M = Σ (r_i × f_i)`，单位 N·mm（牛顿毫米）。这就是"六维"的后三维 |
-| **板载 raw** | 板子自己在帧里推的 3 个 `int16` 合力（`resultant`），**未标定**、只有 3 轴。放在这里只作对照；界面主用的 F/M 是我们从分布力积分出来的 |
-| **COP** | Center Of Pressure，压力中心 = 全阵 fz 加权质心。绿线是它近 6 s 的摆动轨迹（只有按压时才有意义） |
-| **滑移比** | `|Fxy| / Fz`：切向合力比法向力。超过设定的摩擦系数 μ 就判"接近滑移"（夹爪抓取的关键判据） |
-| **接触斑 C#** | 阈值以上的连通域，带稳定 ID；卡片里给 点数 / 面积 / 峰值 / 三轴合力 / 质心 / 移动速度 |
-| **噪声底** | 静止时各点 1.4 s 标准差取平均，用来判断传感器干不干净 |
-| **活跃点 / 饱和点** | 当前超过阈值的点数 / Fz 打到 255 满量程的点数 |
+| ![demo](docs/screenshots/02-demo-press-response.png) | ![fx](docs/screenshots/03-fx-shear-field.png) |
 
-## 精度：每一路是多少位
+> **Hardware not plugged in?** `python3 serve.py --demo` runs the whole UI on synthetic
+> data, no board required.
 
-| 量 | 位宽 / 范围 | 分辨率 | 说明 |
-|----|-------------|--------|------|
-| 每点 Fx | `int8`，±12.7 N | 0.1 N（1 LSB） | 三轴里的一轴，带符号 |
-| 每点 Fy | `int8`，±12.7 N | 0.1 N | 同上 |
-| 每点 Fz | `uint8`，0 ~ 25.5 N | 0.1 N | 法向力，无符号；255 = 满量程（界面会报"饱和点"） |
-| 模块 resultant | 3 × `int16`（raw） | 未标定 | 板子自带的 3 轴合力，只作对照 |
-| 六维力 F | Σ 85 点 | 0.1 N | 由分布力积分，量程 = 85 × 0.1 N 起 |
-| 六维力 M | Σ r × f | ≈0.1 N·mm / 点 | 力臂 mm × 0.1 N；全阵相加后细分辨 |
+---
 
-**"六维"是 6 个分量**：3 个力 (Fx, Fy, Fz) + 3 个力矩 (Mx, My, Mz)，
-也就是机器人里说的 6 轴力/力矩（wrench）。力矩 = 力 × 力臂，
-所以它的量纲是 N·mm，原点取点阵坐标原点（指套底平面中心）。
+## Quick start
 
-## 全部信号处理链（现在都做出来了）
+```bash
+./run.sh                    # or: python3 serve.py
+# -> http://localhost:8791   (a busy port auto-increments; the real URL is printed)
+```
 
-每帧（91 Hz）对每个模块做：
+```bash
+./run.sh --no-open                # just print the URL
+./run.sh --port 8899              # pick the HTTP port
+./run.sh --demo                   # synthetic data, no hardware
+python3 serve.py --port-name /dev/ttyACM1
+python3 probe.py                  # protocol probe: frames, fps, points, fz stats
+```
 
-1. **逐点三轴力** `f_i = (Fx, Fy, Fz)`，逐轴扣基线（`归零` 时抓的静止状态），Fz 截负噪声；
-2. **六维力** `F = Σ f_i`，`M = Σ (r_i × f_i)`（`r_i` 用点阵真实坐标，含穹顶 Z）；
-3. **接触分割**：阈值（默认 0.30 N）以上的点做连通域（邻接 = 1.75×点距），
-   得到每个接触斑的 点数 / 面积 mm² / 峰值 / 三轴合力 / 质心；
-4. **接触跟踪**：质心最近邻匹配（<5 mm）给每个斑稳定 ID，算移动速度 mm/s（界面显示 C18、C19…）；
-5. **质心/压力中心 COP**：全阵 fz 加权质心 → 界面画 **COP 摆动轨迹**（6 s）并算
-   摆动半径(95%)、路径长度 mm/s（跟测力台的 stabilometry 一个意思）；
-6. **滑移风险**：`|Fxy| / Fz` 与设定的摩擦系数 μ 比较（底部滑块，默认 0.60），
-   超过就变红标"接近滑移"——这是夹爪抓取时最实用的一个判据；
-7. **健康度**：噪声底（各点 1.4 s 标准差均值，mN）、饱和点数（Fz 到 255）、活跃点数；
-8. **录制 / 回放 / 导出**：`.npz` 存三轴逐点原始量化值（uint8/int8/int8 + resultant int16 + t + meta），
-   网页里可选文件循环回放（`/replay/*`），也能一键导出 CSV（六维力 + COP + 每帧接触数）。
+Requirements: Python 3.10+, `numpy`, `pyserial` (see `requirements.txt`).
+On Linux the user must be in the `dialout` group to open `/dev/ttyACM1`.
 
-## 控制 API（给机器人程序用）
+## What it computes
+
+| Layer | What you get |
+|---|---|
+| Per taxel | 3-axis force `Fx, Fy, Fz` (0.1 N), baseline-subtracted, noise-gated |
+| Six-axis wrench | `F = Σ f_i` (N) and `M = Σ (r_i × f_i)` (N·mm) per module |
+| Contacts | connected blobs above threshold → stable ID, area (mm²), peak, centroid, speed (tracked) |
+| Slip | `slip ratio = \|Fxy\| / Fz`, compared with friction coefficient μ |
+| COP | center of pressure (fz-weighted centroid), sway radius (95 %), path length, 20 s fading trail |
+| Health | noise floor (mN), active taxels, saturated taxels |
+| Data | record `.npz` (full 3-axis field + resultants), CSV export, looped replay, `GET /api/latest` |
+
+## Precision — how many bits per channel
+
+| Quantity | Wire format | Range | Resolution |
+|---|---|---|---|
+| Per-taxel `Fx`, `Fy` | `int8` | ±12.7 N | 0.1 N (1 LSB) |
+| Per-taxel `Fz` | `uint8` | 0 – 25.5 N | 0.1 N (1 LSB), 255 = full scale |
+| Board `resultant` | 3 × `int16` | uncalibrated | reference only |
+| Wrench `F` | sum of 85 taxels | — | 0.1 N |
+| Wrench `M` | `Σ r × f` | — | ≈0.1 N·mm per taxel |
+
+**"Six-axis"** = 3 forces (Fx, Fy, Fz) + 3 moments (Mx, My, Mz) — the 6-axis wrench used in
+robotics. Moments are in N·mm, origin at the pad base-plane centre.
+
+## Signal chain (per frame, per module, 91 Hz)
+
+1. **Per-taxel 3-axis force** → subtract per-taxel baseline, common-mode rejection,
+   per-taxel noise gate (see Protocol & hardware facts);
+2. **Six-axis wrench** `F = Σ f_i`, `M = Σ (r_i × f_i)` using the real point coordinates
+   (X, Y and dome height Z);
+3. **Contact segmentation** — connected components above the threshold (default 0.30 N),
+   adjacency ≤ 1.75 × taxel spacing → count, area mm², peak, 3-axis sum, centroid;
+4. **Contact tracking** — nearest-centroid matching (<5 mm) keeps a stable ID and gives
+   the blob a speed in mm/s;
+5. **Center of pressure** — fz-weighted centroid, sway radius (95 %), path length mm/s,
+   20 s fading trail (only while the pad is actually loaded);
+6. **Slip ratio** `|Fxy| / Fz` vs μ (slider, default 0.60) — only valid above 0.5 N normal;
+7. **Health** — noise floor (per-taxel σ over 1.4 s), saturated taxels, active taxels;
+8. **Record / replay / export** — `.npz` (uint8 Fz, int8 Fx/Fy, int16 resultant, t, meta),
+   CSV (wrench + COP + contact count), looped replay; audio sonification optional.
+
+## The sensor and its geometry
+
+The hardware is a **black silicone fingertip cap** (thimble-shaped dome), not a flat array.
+Point coordinates carry a dome height `Z` (15 mm module: z 1.9 → 6.7 mm, footprint
+14.9 × 20.9 mm).
+
+- The pressure field is rendered **on the dome**: convex-hull alpha mask from the taxel
+  cloud, Gaussian 6-nearest interpolation (σ = 1.75 × spacing, normalised over all points),
+  height field smoothed and shaded with Lambert + specular — it looks like light falling
+  on the silicone, not a blocky colour grid.
+- **The 85-point layout is synthesised** until the vendor table arrives: the 52 measured
+  points of the 15 mm module plus 33 farthest-point samples on the same surface
+  (`layouts/paxini_fingertip_15mm_85pts_synth.csv`, generated by
+  `tools/make_85pt_layout.py`, flagged `仿 / synth` in the UI). Replace the CSV to use the
+  real table — nothing else changes. The 127/52-point measured clouds can be enabled with
+  `PAXINI_REFERENCE_ASSETS=/path/to/assets`.
+
+## Protocol and hardware facts (all measured)
+
+1. **The enable sequence is required.** After power-up the port is silent; send
+   `55AA00101700010000D9` → write `0x0016 = 0x03` → `55AA00101700010001D8`, and the first
+   frame arrives in ~8 ms. The stream then persists until power cycle.
+2. **Frame rate 91 Hz** (11.0 ms), 522 bytes/frame ≈ 381 kb/s at 921600 baud.
+3. **`0x0016` is a bit mask**: bit0 = resultant (6 B/module), bit1 = distributed force
+   (3 B/taxel). `0x00/0x01/0x02/0x03` → 0 / 12 / 510 / 522 bytes.
+4. **This board differs from the vendor reference driver.** The reference assumes 4 modules
+   of 127/52/52/52 points (873-byte frames); this board streams **2 modules × 85 points**
+   (522 = 2 × (6 + 85×3)). Running the reference driver raises
+   `payload too short for finger 'index'`. `detect_layout()` infers the layout from the
+   payload length and supports both.
+5. **AA56 frame**: `AA 56 | 00 | len (u16) | status | payload | LRC`,
+   `LRC = (-sum(frame[:-1])) & 0xFF`; status 0 = ok.
+6. **Resting noise handling** (this board has a few dirty habits, all handled):
+   - after power-up / USB re-enumeration the whole module can sit at a 0.2 N offset →
+     **auto-zero drift tracking** while at rest (baseline pulled 0.4 %/frame, τ ≈ 2.7 s);
+   - the whole module sometimes jumps 1–2 LSB together (supply/ADC wobble) →
+     **common-mode rejection** (subtract the per-axis median of all taxels);
+   - single-taxel 1–2 LSB flicker → **per-taxel noise gate** learned at rest
+     (floor 0.25 N, capped 0.40 N), plus a 1 LSB display deadband, auto-scale floor 1.0 N;
+   - slip ratio is only reported above 0.5 N normal (otherwise jitter yields ratios > 1);
+   - sonification is muted when frames stop (>0.4 s) or when frozen;
+   - USB re-enumeration → automatic reconnect every 2 s, re-enable, re-baseline, and the
+     port is resolved by scanning for a `paxini` device if the configured one vanished.
+
+## Control API
 
 ```bash
 curl http://localhost:8791/api/latest | python3 -m json.tool
 ```
 
-返回 `sample.modules[]`：`z/x/y`（逐点三轴，0.1 N 整数）、`w`（六维力 `[Fx,Fy,Fz,Mx,My,Mz]`）、
-`contacts[]`（`id,n,area_mm2,peak,fz,fx,fy,cx,cy,speed`）、`cop`（`[x,y]` mm）、
-`slip`（`ratio,shear,normal`）、`health`（`noise,sat,active`）、`res`（板载 raw）。
-另有 `/healthz`（帧率/丢帧/客户端数/是否录制或回放）与 `/events`（SSE 同结构，逐帧推）。
+`sample.modules[]` contains: `z/x/y` (per-taxel 0.1 N integers), `w`
+(`[Fx,Fy,Fz,Mx,My,Mz]`), `contacts[]` (`id,n,area_mm2,peak,fz,fx,fy,cx,cy,speed`),
+`cop` (`[x,y]` mm), `slip` (`ratio,shear,normal,valid`), `health` (`noise,sat,active`),
+`res` (board raw resultant).
 
-## 六维力（F/T）是怎么算出来的
+Other endpoints: `/events` (SSE, same JSON per frame), `/history`, `/meta`, `/rezero`,
+`/record/start|stop|status|download|csv`, `/replay/list|start|stop`, `/healthz`.
 
-协议先摆清（实测，见 `docs/probe_output.txt`）：
+## Interface
 
-| 帧内容 | 字节 | 含义 |
-|--------|------|------|
-| 每模块「合力」块 | 6 B = 3 × int16 | 只有 **3 个分量**（Fx, Fy, Fz），AA56 推送帧里**没有**力矩字段；把 `0x0016` 设成 `0x01`（只推合力）整帧 12 B = 2 模块 × 6 B 也证明这点 |
-| 每模块「分布力」块 | 85 × 3 B | **每个测点本身就是三轴力矢量**：Fx int8、Fy int8、Fz uint8（1 LSB = 0.1 N）|
+Single screen, no scrolling (`html/body{overflow:hidden}`, canvases sized by
+`ResizeObserver`); fits 1560×900 and 1366×768.
 
-所以六维力不是板子直接给的，而是**按物理定义从分布力场积分**（这也是触觉阵列做 6 轴 F/T 的标准做法）：
+- **Heat map**: dome-rendered field, channel switch `Fz / |f| / Fx / Fy` (diverging ramp
+  for signed channels), in-plane shear arrows, taxel dots, contact rings with IDs, COP
+  trail, peak ring, centroid cross.
+- **Time series**: 5 / 10 / 30 s window (mouse wheel or `[` `]`), metric `Fz` or `|f|`,
+  hover crosshair with values, pinned taxel trace (click a taxel on the pad).
+- **Six-axis F/T**: F rows (N) and M rows (N·mm), group labels, board raw reference.
+- **Contacts · slip · COP**: slip bar against μ, sway radius, path length, contact chips.
+- **Link & health**: device, VID:PID, serial, layout, frame rate, dropped frames, bitrate,
+  SSE clients, data age, uptime, noise floor, active/saturated taxels, FPS sparkline.
+- **Controls**: scale (auto / 0.5–20 N), contact threshold, shear arrows, taxel dots,
+  peak hold, 3-frame median smoothing, sonification (position → 8-zone pentatonic scale,
+  force → loudness, contacts → polyphony, slip → noise), writing trail (20 s COP).
+- **Keyboard**: `Z` zero, `F` freeze, `R` record, `1-4` colour channel, `A` arrows,
+  `D` dots, `[` `]` time window.
+- **Record / replay**: record → stop → `.npz` + CSV download links appear, and the file
+  shows up in the replay dropdown (`▶` plays it in a loop).
 
-```
-F  = Σ f_i                                  (N)      → Fx, Fy, Fz
-M  = Σ (r_i × f_i)                          (N·mm)   → Mx, My, Mz
-```
+## Files
 
-`r_i` 用点阵的真实坐标 (X, Y, Z，mm)；`f_i` 是逐点三轴力（逐轴扣基线，Fz 截掉负噪声）。
-界面右侧「**六维力 F/T**」面板实时显示 6 个分量，下面还并排给出板载 `resultant` 的
-3 个原始 int16 值（未经标定，只作对照）。每个测点的 Fx/Fy 同时画成**面内剪切箭头**
-（长度∝大小、指向方向、带深色描边压在热力图上），颜色通道可切 `Fz / |f| / Fx / Fy`
-（Fx、Fy 用发散色标：蓝负、红正）。
-
-## 界面里有什么（单屏，不用滚动）
-
-整页按视口自适应：`html/body{overflow:hidden}`，画布用 `ResizeObserver` 跟容器尺寸走，
-1560×900 / 1366×768 都能一屏看全（更矮的屏幕会把次要文字隐藏而不是让你滚）。
-
-```
-┌ topbar: 设备 | 硬件FPS 前端FPS 帧 丢帧 实时 | 归零 冻结 记录 回放 下载 ┐
-├ 三维力分布热力图 (2 模块) ┬ 峰值时间曲线 ┬ 六维力 F/T (F/M 分组)   ┤
-│  指套穹顶+剪切箭头+接触环  │  Fz 或 |f|   │  每模块 6 条 bar + 板载raw│
-│  COP 轨迹+测点+峰值/质心   ├─────────────┼──────────────────────────┤
-│  底部 6 项读数             │ 接触·滑移·COP│ 链路与健康 (12 行+fps)   │
-└───────────────────────────┴─────────────┴──────────────────────────┘
-└ controlbar: 量程 阈值 箭头 测点 峰值保持 平滑 | 快捷键提示 ┘
-```
-
-### 交互（都能点/按）
-
-| 操作 | 效果 |
+| File | Purpose |
 |---|---|
-| 鼠标移到指套上 | 弹测点信息（编号、坐标 mm、Fx/Fy/Fz、\|f\|） |
-| **点击测点** | 锁定这个点，曲线里多一条虚线追踪它（再点取消）；图例显示 `#编号` |
-| 曲线滚轮 / `[` `]` | 切换时间窗 3/5/10/20/30 s |
-| 曲线悬停 | 十字线 + 数值气泡（含锁定的测点） |
-| `1` `2` `3` `4` | 着色通道 Fz / \|f\| / Fx / Fy（Fx/Fy 用蓝负红正发散色标） |
-| `Z` / `F` / `R` | 归零 / 冻结 / 记录 |
-| `A` / `D` | 剪切箭头 / 测点叠加 |
-| 顶栏 记录 → 停止 | 生成 `.npz` + `CSV` 下载链接，并出现在回放下拉框；点 ▶ 循环回放 |
-| μ 滑块、阈值滑块、量程滑块 | 滑移判据、接触分割阈值、热力图/曲线满量程（或自动） |
-| 「声化/音阶」开关 | 指套变乐器：位置→五声音阶 8 音区（C4…E5）、力→音量/亮度、多接触=多声部、剪切近滑移出擦音；开时指套上画出音区线与音名，顶栏显示当前 ♪ 音符 |
-| 「书写轨迹」开关 | COP 轨迹保留 20 s 并随时间淡出——可在指套上"写字" |
+| `paxini_link.py` | AA56 frame parsing, layout inference, point geometry, enable sequence |
+| `probe.py` | Step-1 probe: passive read / `0x0016` bit experiment / 3 s measurement |
+| `serve.py` | HTTP + SSE server; serial thread (auto-reconnect), baseline, recording, replay |
+| `web/index.html`, `web/style.css`, `web/app.js` | Frontend (Canvas 2D, no framework, no CDN) |
+| `layouts/paxini_fingertip_15mm_85pts_synth.csv` | 85-point fingertip layout (52 measured + 33 interpolated, with dome Z) |
+| `tools/make_85pt_layout.py` | Generates the layout above |
+| `tools/shot.py`, `tools/cdp_eval.py` | Headless-Chrome CDP screenshot / live JS evaluation |
+| `run.sh` | Wrapper around `serve.py` |
+| `recordings/` | Recorded `.npz` files (created at runtime) |
+| `docs/probe_output.txt` | Probe output (archived) |
+| `docs/screenshots/` | Three screenshots shown above |
+| `docs/概念地图.md` | Concept map: all concepts, formulas, relations, 15-question self-test |
+| `docs/讲稿.md`, `docs/英文讲稿.md` | Pitch scripts (CN / EN) |
+| `docs/视频脚本.md`, `docs/视频讲解.md` | Video shot lists and narration |
 
-## 界面里有什么（详细）
+## Known limitations / next steps
 
-| 区域 | 内容 |
-|------|------|
-| 顶栏 | 硬件 FPS、前端（浏览器实收）FPS、帧数、推断丢帧、实时状态灯；归零 / 冻结 / 记录 |
-| 三维力分布热力图 | 每个模块一只指套：仿真穹顶着色（可切 `Fz / |f| / Fx / Fy`）+ 剪切箭头 (Fx,Fy) + 测点 + 峰值环 + 质心十字；下方给合计/平均/接触点数/质心/峰值点 |
-| 峰值时间曲线 | 每模块 10 s（可切 30 s）滚动曲线，指标可切 `Fz 峰值 / |f| 峰值`；面积渐变 + 悬停十字线与数值气泡 |
-| 模块指标 | 最大 fz、**最大 |f|（三轴）**、合计/平均、接触点数与面积占比、质心坐标、峰值点编号、指套尺寸 (14.9 × 20.9 mm · 穹顶 4.8 mm)、点位排布来源 |
-| 六维力 F/T | 每模块 Fx,Fy,Fz (N) + Mx,My,Mz (N·mm) 双向条形图（分布力积分）；附板载 resultant 原始 int16 三值对照 |
-| 链路 | 设备描述、VID:PID、序列号、串口、波特率、协议、单帧 522 B、模块布局、硬件帧率、帧数、丢帧、数据年龄、运行时长 + FPS 迷你曲线 |
-| 底部控件 | 量程（自动 / 手动 0.5–20 N）、接触阈值（默认 0.30 N）、**剪切箭头**、测点叠加、**峰值保持**（~0.28 s 包络，像素级）、3 帧中值平滑 |
+- 85-point geometry is a **synthesised layout** on the measured 15 mm dome; drop the vendor
+  table into `layouts/` to replace it.
+- Only **2 modules** currently stream; four fingers is a wiring / module-ID question.
+- Moments are integrated, **not calibrated** (no torque reference yet); absolute accuracy
+  not calibrated; temperature drift handled only by auto-zero / `归零`.
+- No IMU / world-frame pose yet (see `docs/概念地图.md` and the conversation notes): an
+  IMU gives orientation, a camera + ArUco gives 6-DoF position.
+- Contact threshold and μ are global sliders (no per-object adaptation); no frequency-domain
+  / slip-vibration analysis.
 
-交互：**归零**（把当前静止状态抓成逐点基线，只显示新增压力）、**冻结**（停画面不断数据）、
-**记录**（录完整点阵为压缩 `.npz`：`t`、`fz[frames, modules, points]`、`res[frames, modules, 3]`、`meta`，停止后可下载）。
+## Field checklist
 
-健壮性：串口/USB 掉线会**自动重连**（实测板子曾自己重新枚举过一次，读线程因此退出；
-现在断开后每 2 s 重试、自动重新使能并重新取基线，界面会提示"串口中断，正在重连…"）。
+1. `./run.sh`, open the printed URL (default `http://localhost:8791`).
+2. Press **归零** (zero), then press the fingertip: heat blob, peak ring, centroid cross,
+   six-axis bars, contact chips and the curve all respond.
+3. Slide sideways: slip bar rises, turns red past μ. Move the press: the green COP trail
+   draws the path (kept 20 s).
+4. Header shows hardware FPS ≈ 91, frontend FPS ≈ 90, frames increasing, dropped ≈ 0.
+5. To keep data: **记录** → press → **停止** → download `.npz` / CSV.
 
-## 文件
+## License
 
-| 文件 | 作用 |
-|------|------|
-| `paxini_link.py` | AA56 帧解析、模块布局推断、点坐标（XYZ）、使能序列 |
-| `serve.py` | HTTP + SSE 服务；串口线程（含自动重连）、基线、录制、设备信息 |
-| `web/index.html` `web/style.css` `web/app.js` | 前端（原生 Canvas 2D，无框架、无 CDN、离线可用） |
-| `layouts/paxini_fingertip_15mm_85pts_synth.csv` | 85 点指尖点阵（52 实测 + 33 插值，含 Z 穹顶高度） |
-| `tools/make_85pt_layout.py` | 生成上面的点阵（可复现） |
-| `tools/shot.py` | 用无头 Chrome + CDP 截活页面（等 SSE 数据到齐再拍），纯 stdlib |
-| `tools/cdp_eval.py` | 在活页面里跑 JS 表达式（调试/自动化检查用） |
-| `run.sh` | 包装 `serve.py` |
-| `recordings/` | 录制的 `.npz`（三轴逐点 + resultant + t + meta；运行后生成） |
-| `docs/probe_output.txt` | 探针实测输出（存档） |
-| `docs/截图/01_live_实时看板.png` | 实机运行截图（静止无接触，91 FPS） |
-| `docs/截图/02_演示_按压响应.png` | `--demo` 合成按压的效果示意（**非真实硬件数据**） |
-| `docs/截图/03_三维力_Fx_剪切场.png` | `--demo` 切到 `Fx` 通道的效果（发散色标 + 剪切箭头） |
-| `tools/cdp_eval.py` | 在活页面里执行 JS（调试/自动化检查） |
+MIT — see [LICENSE](LICENSE).
 
-HTTP 接口：`/`（页面）`/meta`（设备 + 点坐标 XYZ + 尺寸）`/history`（最近 16 s 曲线回填）
-`/events`（SSE，每硬件帧一条 JSON）`/rezero`、`/record/start|stop|status|download`、`/healthz`。
+---
 
-## 依赖
-
-**没有安装任何新包。** 只用了系统已有的：
-
-- Python 3.12.3（stdlib：`http.server` / 手写 SSE / `socket` / `base64`）
-- numpy 2.4.6（已有）
-- pyserial 3.5（已有）
-- 截图用系统里本来就有的 `google-chrome`（无头 + DevTools 协议）
-
-前端是一个自包含页面（HTML + CSS + 原生 JS），没有任何 npm / CDN 依赖。
-
-## 实测结论（`docs/probe_output.txt`）
-
-1. **必须使能**。上电后不写命令，串口一个字节都不回；发送参考驱动里的序列
-   （`55AA00101700010000D9` → 写 `0x0016=0x03` → `55AA00101700010001D8`）后
-   第一帧 8 ms 就到。注意：只要上一次会话使能过，板子会一直推流（断电才复位）。
-2. **帧率 91 Hz**（周期 11.0 ms），比参考文档写的 83.3 Hz 略高；522 字节/帧 ≈ 48 kB/s。
-3. **`0x0016` 是位掩码**：bit0 = 合力，bit1 = 分布力。
-   `0x00`→0 字节、`0x01`→12 字节、`0x02`→510 字节、`0x03`→522 字节。
-4. **这块板子的点阵和参考驱动不一致（重要）。**
-   参考驱动假设 4 个模块 127/52/52/52 点、payload 873 字节；这块板子实际推
-   **2 个模块 × 85 点**，payload 522 = 2 ×（6 字节合力 + 85×3 字节分布力）。
-   直接跑 `paxini.py` 会在 `_parse_digits` 抛 `payload too short for finger 'index'`。
-   `paxini_link.detect_layout()` 按 payload 长度推断布局，两种硬件都支持。
-5. **静止时部分点有固定基线偏移**，且这块板子有几个"脏"现象，都已处理：
-   - 上电/重新枚举后整块板可能停在 0.2 N 的固定偏移上 → **自动归零漂移跟踪**（静止时每帧把基线往当前值拉 0.4%，τ≈2.7 s，无需手点归零）；
-   - 整模块偶发同时跳 1–2 LSB（电源/ADC 抖动）→ **共模抑制**：每帧减掉该模块所有测点各轴的**中位数**（真按压是局部的，不会动中位数）；
-   - 单点 1–2 LSB 抖动（0.1–0.2 N 闪烁）→ **逐点噪声门**：静止时在线学每个测点的 σ，低于 2.5σ（下限 0.15 N、上限 0.4 N）的读数直接置 0（硬门限，不改变真实压力读数）；
-   - 滑移比只在法向 ≥ 0.5 N 时才算（否则 0.2 N 噪声会把比值推到 >1 报假滑移）；
-   - 热力图/峰值保持再额外扣 1 LSB 死区，量程自动下限 1.0 N，不会把噪声放大成大片蓝色；
-   - 声化在断流（>0.4 s 无新帧）或冻结时强制静音。
-
-## 已知限制 / 下一步
-
-- 85 点几何是**同形状仿真点位**（见上），等厂家给 85 点真实点位表替换 CSV 即可。
-- 这块板子只有 2 个模块在推数据；若本该是 4 指需确认模块排线/编号。
-- 板载 resultant 的物理换算未定义（那 3 个 int16 值），界面按原始值显示并标注 `raw`；
-  界面主用的六维力是我们自己从分布力积分的，单位有依据（N / N·mm）。
-- 力矩的原点取点阵坐标原点（指套底平面中心），未做标定/温漂补偿；
-  静止时读数归零靠「归零」基线，正压力 Fz 做了非负截断。
-- 接触分割/跟踪是几何连通域 + 最近邻，阈值和 μ 是全局滑块，没有按指/按物体自适应。
-- 未做服务端滤波：90 Hz 原始数据直出，可选 3 帧中值仅作用于显示。
-
-## 现场验证步骤（给老板）
-
-1. `./run.sh`
-2. 浏览器打开提示的地址（默认 `http://localhost:8791`）。
-3. 点 **「归零」**，手指按指套：按到哪，哪块穹顶起亮斑（峰值点十字环、质心白十字），
-   曲线同步抬起，右侧指标与合力跟着变。
-4. 页头 `硬件 FPS ≈ 91`、`前端 FPS ≈ 85–95`、`帧` 持续增长 = 链路正常。
-5. 想留数据：点 **记录** → 按几下 → 点 **停止** → 下载 `.npz`。
+*Chinese docs (more detailed) live next to this file: [`README.zh-CN.md`](README.zh-CN.md),
+concept map [`docs/概念地图.md`](docs/概念地图.md), pitch scripts [`docs/讲稿.md`](docs/讲稿.md)
+and [`docs/英文讲稿.md`](docs/英文讲稿.md), video scripts [`docs/视频脚本.md`](docs/视频脚本.md).*
