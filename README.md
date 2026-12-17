@@ -1,7 +1,5 @@
 # PaXini tactile live dashboard
 
-**English** · [中文](README.zh-CN.md)
-
 A 91 Hz live browser dashboard for the **PaXini GEN3 fingertip tactile board**
 (USB `28e9:018a`, AA56 auto-push stream). Two modules × 85 taxels, **three force axes per
 taxel** at 8-bit / 0.1 N per LSB → integrated **six-axis wrench** (F in N, M in N·mm),
@@ -210,6 +208,6 @@ MIT — see [LICENSE](LICENSE).
 
 ---
 
-*Chinese docs (more detailed) live next to this file: [`README.zh-CN.md`](README.zh-CN.md),
-concept map [`docs/概念地图.md`](docs/概念地图.md), pitch scripts [`docs/讲稿.md`](docs/讲稿.md)
-and [`docs/英文讲稿.md`](docs/英文讲稿.md), video scripts [`docs/视频脚本.md`](docs/视频脚本.md).*
+*Further material in `docs/`: [`docs/英文讲稿.md`](docs/英文讲稿.md) (English pitch script),
+[`docs/概念地图.md`](docs/概念地图.md) (concept map, Chinese), [`docs/讲稿.md`](docs/讲稿.md) (pitch, Chinese),
+[`docs/视频脚本.md`](docs/视频脚本.md) (video shot list, Chinese).*
