@@ -1,0 +1,36 @@
+==========================================================================
+Paxini probe   port=/dev/ttyACM1   baud=921600
+==========================================================================
+Port holders:
+  (no process holds the port)
+
+[A] passive read, no command sent, 1.5 s ...
+    rx bytes: 73019   complete frames: 138
+
+[B] data-type register 0x0016 (same register the reference writes) ...
+    0x00                   -> payload    0 bytes (status 0x80)
+    0x01                   -> payload   12 bytes (status 0x00)
+    0x02                   -> payload  510 bytes (status 0x00)
+    0x03 (driver default)  -> payload  522 bytes (status 0x00)
+
+[C] enable auto-push (reference sequence), then 3.0 s ...
+    first frame after 5 ms
+
+--------------------------------------------------------------------------
+frames received  : 275
+measured span    : 3.01 s
+actual frame rate: 91.0 Hz   (period 11.0 ms)
+rx bytes         : 145485   partial/discarded: 0
+payload          : 522 bytes (= 2-module 'resultant + distributed' frames)
+--------------------------------------------------------------------------
+module     points     layout  fz max N  fz mean N  resultant (Fx,Fy,Fz)
+module1        85 15mm·85pt·仿      0.00      0.000  (-10,-14,29)
+module2        85 15mm·85pt·仿      0.00      0.000  (-17,19,94)
+--------------------------------------------------------------------------
+
+VERDICT
+  * AA56 auto-push works on /dev/ttyACM1 at 921600 baud, no sudo needed (user is in 'dialout').
+  * The board also streamed with no command (138 frames), but the enable sequence is still sent for determinism.
+  * Register 0x0016: bit0 = resultant, bit1 = distributed force. 0x03 = both (what we use).
+  * Hardware truth on THIS board: 2 module(s) x 85/85 points, NOT the reference 127/52/52/52 (payload would be 873 bytes).
+  * Next step for the visualizer: ./run.sh -> http://localhost:8791

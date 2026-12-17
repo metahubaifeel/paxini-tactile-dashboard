@@ -1,0 +1,168 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PaXini 触觉板 · 实时看板</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+
+<header class="topbar">
+  <div class="brand">
+    <div class="logo"></div>
+    <div class="brand-txt">
+      <h1>PaXini 触觉板</h1>
+      <div class="sub" id="deviceLine">连接中…</div>
+    </div>
+  </div>
+
+  <div class="pills">
+    <div class="pill"><span>硬件 FPS</span><b id="hfps">–</b></div>
+    <div class="pill"><span>前端 FPS</span><b id="cfps">–</b></div>
+    <div class="pill"><span>帧</span><b id="frames">–</b></div>
+    <div class="pill"><span>丢帧</span><b id="dropped">0</b></div>
+    <div class="pill live" id="statusPill"><i></i><span id="statusText">实时</span></div>
+  </div>
+
+  <div class="actions">
+    <button id="btnZero" title="Z · 把当前静止状态记为 0（逐点基线）">归零</button>
+    <button id="btnFreeze" title="F · 冻结画面（数据仍在后台接收）">冻结</button>
+    <button id="btnRecord" class="primary" title="R · 记录三轴逐点原始数据为 .npz">● 记录</button>
+    <select id="replaySel" title="回放已录制的 .npz"><option value="">回放…</option></select>
+    <button id="btnReplay" title="播放 / 停止回放">▶</button>
+    <a id="dlLink" class="link" hidden download>下载 .npz</a>
+    <a id="csvLink" class="link" hidden download>CSV</a>
+  </div>
+</header>
+
+<div class="banner" id="banner"></div>
+
+<main>
+  <!-- ───────────── heatmaps ───────────── -->
+  <section class="panel col-heat">
+    <div class="panel-head">
+      <h2>三维力分布 · 指套热力图</h2>
+      <span class="hint" id="mapHint">–</span>
+      <span class="spacer"></span>
+      <div class="seg" id="modeCtl" title="着色分量（1-4 键切换）">
+        <button data-mode="fz" class="on">Fz</button>
+        <button data-mode="mag">|f|</button>
+        <button data-mode="fx">Fx</button>
+        <button data-mode="fy">Fy</button>
+      </div>
+      <div class="colorbar">
+        <span id="scaleMin">0</span>
+        <span class="ramp" id="ramp"></span>
+        <span id="scaleLabel">6 N</span>
+      </div>
+    </div>
+    <div class="maps" id="maps"></div>
+  </section>
+
+  <!-- ───────────── chart + contacts ───────────── -->
+  <div class="col-mid">
+    <section class="panel panel-chart">
+      <div class="panel-head">
+        <h2>峰值时间曲线</h2>
+        <span class="hint">滚轮改时间窗 · 悬停看数值</span>
+        <span class="spacer"></span>
+        <div class="seg" id="metricCtl" title="曲线取哪个量">
+          <button data-metric="fz" class="on">Fz</button>
+          <button data-metric="mag">|f|</button>
+        </div>
+        <div class="seg" id="winCtl" title="时间窗（秒）">
+          <button data-win="5">5s</button>
+          <button data-win="10" class="on">10s</button>
+          <button data-win="30">30s</button>
+        </div>
+      </div>
+      <div class="chart-wrap">
+        <canvas id="chart"></canvas>
+        <div class="tooltip" id="tooltip"></div>
+      </div>
+    </section>
+
+    <section class="panel panel-contacts">
+      <div class="panel-head">
+        <h2>接触 · 滑移 · COP</h2>
+        <span class="hint" id="contactHint">–</span>
+        <span class="spacer"></span>
+        <div class="ctl-inline" title="摩擦锥阈值：|Fxy| / Fz 超过 μ 判为滑移风险">
+          <span>μ</span>
+          <input type="range" id="muRange" min="0.1" max="1.5" step="0.05" value="0.6">
+          <b id="muVal">0.60</b>
+        </div>
+      </div>
+      <div class="contact-grid" id="contactList"></div>
+    </section>
+  </div>
+
+  <!-- ───────────── wrench + link ───────────── -->
+  <div class="col-side">
+    <section class="panel panel-six">
+      <div class="panel-head">
+        <h2>六维力 F/T</h2>
+        <span class="fmalegend"><i class="fm-f"></i>F 力 (N) <i class="fm-m"></i>M 力矩 (N·mm)</span>
+      </div>
+      <div id="resList"></div>
+    </section>
+
+    <section class="panel panel-link">
+      <div class="panel-head">
+        <h2>链路与健康</h2>
+        <span class="spacer"></span>
+        <canvas id="fpsSpark" title="最近 140 帧的硬件帧率"></canvas>
+      </div>
+      <div class="link-table" id="linkTable"></div>
+    </section>
+  </div>
+</main>
+
+<div class="controlbar">
+  <div class="ctl">
+    <label>量程</label>
+    <label class="switch" title="自动 / 手动量程（A 键切自动）">
+      <input type="checkbox" id="autoScale" checked><span class="track"></span>
+    </label>
+    <input type="range" id="scaleRange" min="0.5" max="20" step="0.5" value="6" disabled>
+    <span class="val" id="scaleVal">6.0 N</span>
+  </div>
+  <div class="ctl" title="接触判定阈值（连通域分割用）">
+    <label>阈值</label>
+    <input type="range" id="thrRange" min="0" max="2" step="0.05" value="0.3">
+    <span class="val" id="thrVal">0.30 N</span>
+  </div>
+  <div class="ctl">
+    <label>剪切箭头</label>
+    <label class="switch"><input type="checkbox" id="showArrows" checked><span class="track"></span></label>
+  </div>
+  <div class="ctl">
+    <label>测点</label>
+    <label class="switch"><input type="checkbox" id="showDots" checked><span class="track"></span></label>
+  </div>
+  <div class="ctl" title="热力图保留约 0.28 s 的峰值包络">
+    <label>峰值保持</label>
+    <label class="switch"><input type="checkbox" id="peakHold" checked><span class="track"></span></label>
+  </div>
+  <div class="ctl" title="3 帧中值滤波（仅显示）">
+    <label>平滑</label>
+    <label class="switch"><input type="checkbox" id="smooth"><span class="track"></span></label>
+  </div>
+  <div class="ctl" title="把指套当乐器：按压位置决定音阶(8 音区，五声音阶)，力决定音量，剪切出擦音；多个接触=和弦。点一下才出声">
+    <label>声化/音阶</label>
+    <label class="switch"><input type="checkbox" id="soundOn"><span class="track"></span></label>
+  </div>
+  <div class="ctl" title="COP 轨迹保留最近 20 s 并随时间淡出——可以在指套上「写字」">
+    <label>书写轨迹</label>
+    <label class="switch"><input type="checkbox" id="showTrail" checked><span class="track"></span></label>
+  </div>
+  <div class="ctl hintkeys">
+    <span>快捷键</span>
+    <b>Z</b> 归零 · <b>F</b> 冻结 · <b>R</b> 记录 · <b>1-4</b> 着色 · <b>A</b> 箭头 · <b>D</b> 测点 · <b>[ ]</b> 时间窗 · 点测点可锁定该点曲线
+  </div>
+</div>
+
+</body>
+<script src="/static/app.js"></script>
+</html>

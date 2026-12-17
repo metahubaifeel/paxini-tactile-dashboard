@@ -1,0 +1,4 @@
+__pycache__/
+*.pyc
+recordings/*.npz
+.DS_Store
